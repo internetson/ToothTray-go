@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -12,6 +13,7 @@ import (
 	"github.com/internetson/ToothTray-go/pkg/autostart"
 	"github.com/internetson/ToothTray-go/pkg/bluetooth"
 	"github.com/internetson/ToothTray-go/pkg/config"
+	"github.com/internetson/ToothTray-go/pkg/update"
 
 	"golang.org/x/sys/windows"
 )
@@ -44,6 +46,8 @@ var (
 
 	procShell_NotifyIcon = shell32.NewProc("Shell_NotifyIconW")
 	procShellExecute     = shell32.NewProc("ShellExecuteW")
+
+	procMessageBox = user32.NewProc("MessageBoxW")
 )
 
 const (
@@ -74,11 +78,6 @@ const (
 	NIF_MESSAGE = 0x00000001
 	NIF_ICON    = 0x00000002
 	NIF_TIP     = 0x00000004
-	NIF_INFO    = 0x00000010
-	NIIF_NONE   = 0x00000000
-	NIIF_INFO   = 0x00000001
-	NIIF_WARNING = 0x00000002
-	NIIF_ERROR  = 0x00000003
 
 	MF_STRING    = 0x00000000
 	MF_CHECKED   = 0x00000008
@@ -86,21 +85,30 @@ const (
 	MF_GRAYED    = 0x00000001
 	MF_DISABLED  = 0x00000002
 	MF_SEPARATOR = 0x00000800
+	MF_POPUP     = 0x00000010
 
 	TPM_RIGHTBUTTON = 0x0002
 	TPM_RETURNCMD   = 0x0100
+
+	MB_OK              = 0x00000000
+	MB_ICONINFORMATION = 0x00000040
 
 	IMAGE_ICON      = 1
 	LR_LOADFROMFILE = 0x00000010
 	LR_DEFAULTSIZE  = 0x00000040
 	IDI_APPLICATION = 32512
 
-	ID_DEVICE_BASE = 1000
-	ID_REFRESH     = 2001
-	ID_SETTINGS    = 2002
-	ID_NOTIFS      = 2003
-	ID_AUTOSTART   = 2004
-	ID_EXIT        = 2005
+	ID_DEVICE_BASE   = 1000
+	ID_REFRESH       = 2001
+	ID_SETTINGS      = 2002
+	ID_AUTOSTART     = 2003
+	ID_EXIT          = 2004
+	ID_CUSTOM_UI     = 2005
+	ID_CHECK_UPDATES = 2006
+	ID_UPDATE_TOGGLE = 2007
+	ID_LANG_RU       = 2008
+	ID_LANG_EN       = 2009
+	ID_ABOUT         = 2010
 )
 
 type POINT struct {
@@ -157,16 +165,23 @@ type App struct {
 	hIcon             windows.Handle
 	btManager         *bluetooth.Manager
 	cfg               *config.Config
+	customWindow      *CustomWindow
+	version           string
+	updateClient      *update.Client
+	updateMu          sync.Mutex
+	update            updateState
 	msgTaskbarCreated uint32
 	lastMenuTime      time.Time
 }
 
 var globalApp *App
 
-func NewApp() *App {
+func NewApp(version string) *App {
 	return &App{
-		btManager: bluetooth.NewManager(),
-		cfg:       config.Load(),
+		version:      version,
+		btManager:    bluetooth.NewManager(),
+		cfg:          config.Load(),
+		updateClient: update.NewClient(),
 	}
 }
 
@@ -177,6 +192,10 @@ func (a *App) Run() error {
 	// sleep, wake, and garbage collection events.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	// Opt into per-monitor DPI awareness before any window is created,
+	// so the custom window stays crisp on high-DPI displays.
+	enableDPIAwareness()
 
 	// Initialize COM for the UI thread
 	windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED)
@@ -230,6 +249,23 @@ func (a *App) Run() error {
 		return err
 	}
 	defer a.removeTrayIcon()
+
+	// Create the custom dark window (hidden until requested). If it cannot
+	// be created, the app keeps working with the native popup menu.
+	if cw, err := newCustomWindow(a); err == nil {
+		a.customWindow = cw
+	}
+
+	// Schedule periodic update checks and run the first one now.
+	procSetTimer.Call(
+		uintptr(a.hWnd),
+		ID_UPDATE_TIMER,
+		uintptr(updateCheckInterval.Milliseconds()),
+		0,
+	)
+	if a.cfg.IsUpdateCheckEnabled() {
+		a.checkForUpdatesAsync()
+	}
 
 	// Pre-populate device cache in background immediately
 	go func() {
@@ -329,27 +365,6 @@ func (a *App) removeTrayIcon() {
 	procShell_NotifyIcon.Call(NIM_DELETE, uintptr(unsafe.Pointer(&nid)))
 }
 
-func (a *App) ShowNotification(title, message string, isError bool) {
-	if a.cfg != nil && !a.cfg.IsNotificationsEnabled() {
-		return
-	}
-	var nid NOTIFYICONDATAW
-	nid.CbSize = uint32(unsafe.Sizeof(nid))
-	nid.HWnd = a.hWnd
-	nid.UID = 1
-	nid.UFlags = NIF_INFO
-	copy(nid.SzInfoTitle[:], windows.StringToUTF16(title))
-	copy(nid.SzInfo[:], windows.StringToUTF16(message))
-	if isError {
-		nid.DwInfoFlags = NIIF_ERROR
-	} else {
-		nid.DwInfoFlags = NIIF_INFO
-	}
-	nid.UTimeoutOrVersion = 3000
-
-	procShell_NotifyIcon.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&nid)))
-}
-
 func wndProc(hWnd windows.Handle, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 	switch msg {
 	case WM_TRAYICON:
@@ -357,7 +372,7 @@ func wndProc(hWnd windows.Handle, msg uint32, wParam uintptr, lParam uintptr) ui
 		switch event {
 		case WM_RBUTTONUP, WM_LBUTTONUP, WM_CONTEXTMENU, NIN_SELECT, NIN_KEYSELECT:
 			if globalApp != nil {
-				globalApp.showPopupMenu(wParam)
+				globalApp.handleTrayClick(wParam)
 			}
 			return 0
 		}
@@ -391,6 +406,18 @@ func wndProc(hWnd windows.Handle, msg uint32, wParam uintptr, lParam uintptr) ui
 			}()
 		}
 
+	case WM_TIMER:
+		if wParam == ID_UPDATE_TIMER && globalApp != nil && globalApp.cfg.IsUpdateCheckEnabled() {
+			globalApp.checkForUpdatesAsync()
+		}
+		return 0
+
+	case WM_APP_UPDATE:
+		if globalApp != nil && globalApp.customWindow != nil {
+			globalApp.customWindow.invalidate()
+		}
+		return 0
+
 	case WM_DESTROY:
 		procPostQuitMessage.Call(0)
 		return 0
@@ -406,14 +433,25 @@ func wndProc(hWnd windows.Handle, msg uint32, wParam uintptr, lParam uintptr) ui
 	return ret
 }
 
-func (a *App) showPopupMenu(posWParam uintptr) {
-	// Debounce rapid double triggers (e.g. WM_RBUTTONUP + WM_CONTEXTMENU)
+// handleTrayClick opens either the native popup menu or the custom window,
+// depending on the saved interface mode. Rapid duplicate events from the
+// shell (e.g. WM_RBUTTONUP followed by WM_CONTEXTMENU) are debounced.
+func (a *App) handleTrayClick(posWParam uintptr) {
 	now := time.Now()
 	if now.Sub(a.lastMenuTime) < 150*time.Millisecond {
 		return
 	}
 	a.lastMenuTime = now
 
+	if a.cfg.IsCustomMenuEnabled() && a.customWindow != nil {
+		a.customWindow.Toggle()
+		return
+	}
+
+	a.showPopupMenu(posWParam)
+}
+
+func (a *App) showPopupMenu(posWParam uintptr) {
 	// Fetch devices quickly (up to 350ms wait or fallback to cache so UI never blocks)
 	devices := a.btManager.GetDevicesQuick(350 * time.Millisecond)
 
@@ -423,13 +461,10 @@ func (a *App) showPopupMenu(posWParam uintptr) {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
+	s := a.tr()
+
 	if len(devices) == 0 {
-		procAppendMenu.Call(
-			hMenu,
-			uintptr(MF_STRING|MF_DISABLED),
-			0,
-			uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Нет сохраненных устройств"))),
-		)
+		appendMenu(hMenu, MF_STRING|MF_DISABLED, 0, s.menuNoDevices)
 	} else {
 		for i, dev := range devices {
 			flags := uint32(MF_STRING)
@@ -447,12 +482,7 @@ func (a *App) showPopupMenu(posWParam uintptr) {
 			}
 
 			cmdID := uintptr(ID_DEVICE_BASE + i)
-			procAppendMenu.Call(
-				hMenu,
-				uintptr(flags),
-				cmdID,
-				uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(dispName))),
-			)
+			appendMenu(hMenu, flags, cmdID, dispName)
 		}
 	}
 
@@ -460,55 +490,65 @@ func (a *App) showPopupMenu(posWParam uintptr) {
 	procAppendMenu.Call(hMenu, uintptr(MF_SEPARATOR), 0, 0)
 
 	// Refresh
-	procAppendMenu.Call(
-		hMenu,
-		uintptr(MF_STRING),
-		ID_REFRESH,
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Обновить список"))),
-	)
+	appendMenu(hMenu, MF_STRING, ID_REFRESH, s.menuRefresh)
 
 	// Bluetooth Settings
-	procAppendMenu.Call(
-		hMenu,
-		uintptr(MF_STRING),
-		ID_SETTINGS,
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Параметры Bluetooth..."))),
-	)
-
-	// Notifications toggle
-	notifFlags := uint32(MF_STRING)
-	if a.cfg.IsNotificationsEnabled() {
-		notifFlags |= MF_CHECKED
-	}
-	procAppendMenu.Call(
-		hMenu,
-		uintptr(notifFlags),
-		ID_NOTIFS,
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Всплывающие уведомления"))),
-	)
+	appendMenu(hMenu, MF_STRING, ID_SETTINGS, s.menuBluetooth)
 
 	// Autostart toggle
 	autoFlags := uint32(MF_STRING)
 	if autostart.IsEnabled() {
 		autoFlags |= MF_CHECKED
 	}
-	procAppendMenu.Call(
-		hMenu,
-		uintptr(autoFlags),
-		ID_AUTOSTART,
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Запуск вместе с Windows"))),
-	)
+	appendMenu(hMenu, autoFlags, ID_AUTOSTART, s.menuAutostart)
+
+	// Custom window toggle
+	customFlags := uint32(MF_STRING)
+	if a.cfg.IsCustomMenuEnabled() {
+		customFlags |= MF_CHECKED
+	}
+	appendMenu(hMenu, customFlags, ID_CUSTOM_UI, s.menuCustomWindow)
+
+	// Update check action (label reflects the current state)
+	updateLabel, updateFlags := a.updateMenuAction()
+	appendMenu(hMenu, updateFlags, ID_CHECK_UPDATES, updateLabel)
+
+	// Automatic update check toggle
+	updateToggleFlags := uint32(MF_STRING)
+	if a.cfg.IsUpdateCheckEnabled() {
+		updateToggleFlags |= MF_CHECKED
+	}
+	appendMenu(hMenu, updateToggleFlags, ID_UPDATE_TOGGLE, s.menuAutoUpdate)
+
+	// Separator
+	procAppendMenu.Call(hMenu, uintptr(MF_SEPARATOR), 0, 0)
+
+	// Language submenu
+	langMenu, _, _ := procCreatePopupMenu.Call()
+	if langMenu != 0 {
+		ruFlags := uint32(MF_STRING)
+		if a.lang() == langRU {
+			ruFlags |= MF_CHECKED
+		}
+		appendMenu(langMenu, ruFlags, ID_LANG_RU, "Русский")
+
+		enFlags := uint32(MF_STRING)
+		if a.lang() == langEN {
+			enFlags |= MF_CHECKED
+		}
+		appendMenu(langMenu, enFlags, ID_LANG_EN, "English")
+
+		appendMenu(hMenu, MF_POPUP, langMenu, s.menuLanguage)
+	}
+
+	// About
+	appendMenu(hMenu, MF_STRING, ID_ABOUT, s.menuAbout)
 
 	// Separator
 	procAppendMenu.Call(hMenu, uintptr(MF_SEPARATOR), 0, 0)
 
 	// Exit
-	procAppendMenu.Call(
-		hMenu,
-		uintptr(MF_STRING),
-		ID_EXIT,
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Выход"))),
-	)
+	appendMenu(hMenu, MF_STRING, ID_EXIT, s.menuExit)
 
 	var pt POINT
 	if posWParam != 0 {
@@ -544,48 +584,11 @@ func (a *App) showPopupMenu(posWParam uintptr) {
 func (a *App) handleMenuCommand(cmd int, devices []*bluetooth.Device) {
 	switch {
 	case cmd >= ID_DEVICE_BASE && cmd < ID_DEVICE_BASE+len(devices):
-		dev := devices[cmd-ID_DEVICE_BASE]
-		wasConnected := dev.Connected
-
-		if wasConnected {
-			a.ShowNotification("ToothTray-go", fmt.Sprintf("Отключение от %s...", dev.Name), false)
-		} else {
-			a.ShowNotification("ToothTray-go", fmt.Sprintf("Подключение к %s...", dev.Name), false)
-		}
-
-		go func() {
-			isNowConnected, err := a.btManager.ToggleConnection(dev)
-			if err != nil {
-				a.ShowNotification("ToothTray-go", fmt.Sprintf("Ошибка: %v", err), true)
-				return
-			}
-
-			// Wait up to 3 seconds for state confirmation
-			for i := 0; i < 6; i++ {
-				time.Sleep(500 * time.Millisecond)
-				updatedList, _ := a.btManager.ScanDevices()
-				for _, ud := range updatedList {
-					if ud.Address == dev.Address {
-						isNowConnected = ud.Connected
-						break
-					}
-				}
-				if isNowConnected != wasConnected {
-					break
-				}
-			}
-
-			if isNowConnected {
-				a.ShowNotification("ToothTray-go", fmt.Sprintf("Подключено к %s", dev.Name), false)
-			} else {
-				a.ShowNotification("ToothTray-go", fmt.Sprintf("Отключено от %s", dev.Name), false)
-			}
-		}()
+		a.toggleDeviceAsync(devices[cmd-ID_DEVICE_BASE], nil)
 
 	case cmd == ID_REFRESH:
 		go func() {
 			_, _ = a.btManager.ScanDevices()
-			a.ShowNotification("ToothTray-go", "Список устройств обновлен", false)
 		}()
 
 	case cmd == ID_SETTINGS:
@@ -598,29 +601,111 @@ func (a *App) handleMenuCommand(cmd int, devices []*bluetooth.Device) {
 			1, // SW_SHOWNORMAL
 		)
 
-	case cmd == ID_NOTIFS:
-		newState := !a.cfg.IsNotificationsEnabled()
-		if err := a.cfg.SetNotificationsEnabled(newState); err != nil {
-			a.ShowNotification("ToothTray-go", fmt.Sprintf("Ошибка сохранения: %v", err), true)
+	case cmd == ID_AUTOSTART:
+		_ = autostart.SetEnabled(!autostart.IsEnabled())
+
+	case cmd == ID_CUSTOM_UI:
+		if a.cfg.IsCustomMenuEnabled() {
+			a.setMenuMode(config.MenuModeNative)
 		} else {
-			if newState {
-				a.ShowNotification("ToothTray-go", "Уведомления включены", false)
+			a.setMenuMode(config.MenuModeCustom)
+			if a.customWindow != nil {
+				a.customWindow.Show()
 			}
 		}
 
-	case cmd == ID_AUTOSTART:
-		newState := !autostart.IsEnabled()
-		if err := autostart.SetEnabled(newState); err != nil {
-			a.ShowNotification("ToothTray-go", fmt.Sprintf("Ошибка автозагрузки: %v", err), true)
+	case cmd == ID_CHECK_UPDATES:
+		if a.updateSnapshot().status == updateAvailable {
+			a.openReleasesPage()
 		} else {
-			if newState {
-				a.ShowNotification("ToothTray-go", "Автозагрузка включена", false)
-			} else {
-				a.ShowNotification("ToothTray-go", "Автозагрузка отключена", false)
-			}
+			a.checkForUpdatesAsync()
+		}
+
+	case cmd == ID_UPDATE_TOGGLE:
+		enabled := !a.cfg.IsUpdateCheckEnabled()
+		_ = a.cfg.SetUpdateCheckEnabled(enabled)
+		if enabled {
+			a.checkForUpdatesAsync()
+		}
+
+	case cmd == ID_LANG_RU:
+		a.setLanguage("ru")
+
+	case cmd == ID_LANG_EN:
+		a.setLanguage("en")
+
+	case cmd == ID_ABOUT:
+		if a.customWindow != nil {
+			a.customWindow.ShowAbout()
+		} else {
+			s := a.tr()
+			text := s.aboutDescription + "\n\n" + s.aboutDevelopers + "\n" + s.aboutOriginalIdea + "\n\n" + update.RepoURL
+			procMessageBox.Call(
+				0,
+				uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(text))),
+				uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("ToothTray-go"))),
+				MB_OK|MB_ICONINFORMATION,
+			)
 		}
 
 	case cmd == ID_EXIT:
 		procDestroyWindow.Call(uintptr(a.hWnd))
 	}
+}
+
+// setMenuMode switches the tray click UI between the native popup menu and the
+// custom dark window, persisting the choice in config.json.
+func (a *App) setMenuMode(mode string) {
+	_ = a.cfg.SetMenuMode(mode)
+	if mode == config.MenuModeNative && a.customWindow != nil {
+		a.customWindow.Hide()
+	}
+}
+
+// setLanguage saves the UI language and refreshes the open window.
+func (a *App) setLanguage(lang string) {
+	_ = a.cfg.SetLanguage(lang)
+	if a.customWindow != nil {
+		a.customWindow.invalidate()
+	}
+}
+
+// appendMenu adds a text item to a Win32 menu, keeping the UTF-16 buffer
+// alive for the duration of the native call.
+func appendMenu(hMenu uintptr, flags uint32, id uintptr, text string) {
+	u := windows.StringToUTF16(text)
+	procAppendMenu.Call(hMenu, uintptr(flags), id, uintptr(unsafe.Pointer(&u[0])))
+}
+
+// toggleDeviceAsync connects or disconnects a Bluetooth device in the
+// background and waits for the driver to report the new state. The optional
+// onDone callback runs on a background goroutine when the attempt finishes.
+func (a *App) toggleDeviceAsync(dev *bluetooth.Device, onDone func()) {
+	wasConnected := dev.Connected
+
+	go func() {
+		if onDone != nil {
+			defer onDone()
+		}
+
+		isNowConnected, err := a.btManager.ToggleConnection(dev)
+		if err != nil {
+			return
+		}
+
+		// Wait up to 3 seconds for state confirmation
+		for i := 0; i < 6; i++ {
+			time.Sleep(500 * time.Millisecond)
+			updatedList, _ := a.btManager.ScanDevices()
+			for _, ud := range updatedList {
+				if ud.Address == dev.Address {
+					isNowConnected = ud.Connected
+					break
+				}
+			}
+			if isNowConnected != wasConnected {
+				break
+			}
+		}
+	}()
 }

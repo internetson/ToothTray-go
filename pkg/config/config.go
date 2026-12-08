@@ -7,9 +7,19 @@ import (
 	"sync"
 )
 
+// Supported tray interface modes stored in config.json.
+const (
+	// MenuModeNative shows the standard Windows popup menu on tray click.
+	MenuModeNative = "native"
+	// MenuModeCustom shows the custom dark window on tray click.
+	MenuModeCustom = "custom"
+)
+
 // Config represents the application settings stored on disk.
 type Config struct {
-	NotificationsEnabled bool `json:"notifications_enabled"`
+	MenuMode    string `json:"menu_mode"`
+	UpdateCheck bool   `json:"update_check"`
+	Language    string `json:"language"`
 
 	path string
 	mu   sync.RWMutex
@@ -18,7 +28,8 @@ type Config struct {
 // Default returns a Config with default options.
 func Default() *Config {
 	return &Config{
-		NotificationsEnabled: true,
+		MenuMode:    MenuModeNative,
+		UpdateCheck: true,
 	}
 }
 
@@ -57,36 +68,107 @@ func LoadFromFile(path string) *Config {
 	}
 
 	var diskConfig struct {
-		NotificationsEnabled *bool `json:"notifications_enabled"`
+		MenuMode    *string `json:"menu_mode"`
+		UpdateCheck *bool   `json:"update_check"`
+		Language    *string `json:"language"`
 	}
 
 	if err := json.Unmarshal(data, &diskConfig); err == nil {
-		if diskConfig.NotificationsEnabled != nil {
-			cfg.NotificationsEnabled = *diskConfig.NotificationsEnabled
+		if diskConfig.MenuMode != nil && (*diskConfig.MenuMode == MenuModeNative || *diskConfig.MenuMode == MenuModeCustom) {
+			cfg.MenuMode = *diskConfig.MenuMode
+		}
+		if diskConfig.UpdateCheck != nil {
+			cfg.UpdateCheck = *diskConfig.UpdateCheck
+		}
+		if diskConfig.Language != nil && (*diskConfig.Language == "ru" || *diskConfig.Language == "en") {
+			cfg.Language = *diskConfig.Language
 		}
 	}
 
 	return cfg
 }
 
-// IsNotificationsEnabled returns whether notifications are enabled.
-func (c *Config) IsNotificationsEnabled() bool {
+// GetMenuMode returns the tray interface mode ("native" or "custom").
+func (c *Config) GetMenuMode() string {
+	if c == nil {
+		return MenuModeNative
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.MenuMode == MenuModeCustom {
+		return MenuModeCustom
+	}
+	return MenuModeNative
+}
+
+// IsCustomMenuEnabled reports whether the custom window is used on tray click.
+func (c *Config) IsCustomMenuEnabled() bool {
+	return c.GetMenuMode() == MenuModeCustom
+}
+
+// SetMenuMode updates the tray interface mode and saves to disk.
+// Unknown modes fall back to the native popup menu.
+func (c *Config) SetMenuMode(mode string) error {
+	if c == nil {
+		return nil
+	}
+	if mode != MenuModeCustom {
+		mode = MenuModeNative
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.MenuMode = mode
+	return c.saveLocked()
+}
+
+// IsUpdateCheckEnabled reports whether automatic update checks are enabled.
+func (c *Config) IsUpdateCheckEnabled() bool {
 	if c == nil {
 		return true
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.NotificationsEnabled
+	return c.UpdateCheck
 }
 
-// SetNotificationsEnabled updates the notifications setting and saves to disk.
-func (c *Config) SetNotificationsEnabled(enabled bool) error {
+// SetUpdateCheckEnabled updates the automatic update check setting and saves to disk.
+func (c *Config) SetUpdateCheckEnabled(enabled bool) error {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.NotificationsEnabled = enabled
+	c.UpdateCheck = enabled
+	return c.saveLocked()
+}
+
+// GetLanguage returns the saved UI language ("ru", "en") or "" when the
+// language should follow the system default.
+func (c *Config) GetLanguage() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	switch c.Language {
+	case "ru", "en":
+		return c.Language
+	}
+	return ""
+}
+
+// SetLanguage saves the UI language ("ru" or "en"); any other value resets
+// to the system default.
+func (c *Config) SetLanguage(lang string) error {
+	if c == nil {
+		return nil
+	}
+	if lang != "ru" && lang != "en" {
+		lang = ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Language = lang
 	return c.saveLocked()
 }
 
@@ -105,10 +187,24 @@ func (c *Config) saveLocked() error {
 		c.path = ConfigFilePath()
 	}
 
+	mode := c.MenuMode
+	if mode != MenuModeCustom {
+		mode = MenuModeNative
+	}
+
+	lang := c.Language
+	if lang != "ru" && lang != "en" {
+		lang = ""
+	}
+
 	data, err := json.MarshalIndent(struct {
-		NotificationsEnabled bool `json:"notifications_enabled"`
+		MenuMode    string `json:"menu_mode"`
+		UpdateCheck bool   `json:"update_check"`
+		Language    string `json:"language"`
 	}{
-		NotificationsEnabled: c.NotificationsEnabled,
+		MenuMode:    mode,
+		UpdateCheck: c.UpdateCheck,
+		Language:    lang,
 	}, "", "  ")
 	if err != nil {
 		return err

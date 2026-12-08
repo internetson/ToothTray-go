@@ -16,6 +16,10 @@ var (
 	procCreateMutex = kernel32.NewProc("CreateMutexW")
 )
 
+// version is injected at build time:
+// go build -ldflags "-X main.version=v1.0.2"
+var version = "dev"
+
 func init() {
 	// Lock the main goroutine to its OS thread immediately.
 	// This is critical for Win32 GUI / message loop applications in Go,
@@ -36,7 +40,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	app := tray.NewApp()
+	app := tray.NewApp(version)
 	if err := app.Run(); err != nil {
 		log.Printf("ToothTray-go error: %v\n", err)
 		os.Exit(1)
