@@ -31,7 +31,6 @@ The core discovery of directly commanding Bluetooth drivers through the Windows 
 | :--- | :--- | :--- |
 | **Dependencies & Runtime** | Requires Visual Studio, C++/WinRT, NuGet package `wil`, and VC++ redistributables (`msvcp*.dll`) | **Pure Go (Zero CGO)**. No external DLLs, C++ runtimes, or build-time compilers needed. Compiles into a single self-contained `.exe` (~2.3 MB). |
 | **UI Responsiveness** | Synchronous `KsProperty` calls on the window thread — slow driver responses froze the tray menu | **Fully asynchronous**. Connection and disconnection execute in background goroutines; the popup menu closes instantly. |
-| **User Feedback (Notifications)** | None (logs only emitted to `OutputDebugString`) | **Native Windows tray balloons / notifications** (can be toggled in menu; persisted to `config.json` next to the executable). |
 | **Connection State Accuracy** | Checked based only on endpoint active state | **Dual-source status verification**. Correlates Win32 Bluetooth API with Core Audio endpoints; connected devices are clearly marked with `✓`. |
 | **Device Support** | Audio endpoints only | **All paired Bluetooth devices**. Audio devices leverage fast Kernel Streaming; non-audio devices fall back to Bluetooth service state management. |
 | **Architectures** | x86 / x64 builds only | **x64 (amd64) and native ARM64** (Snapdragon X Elite, Surface Pro ARM, etc.). |
@@ -66,9 +65,22 @@ Windows does not provide a standard public high-level API to connect Bluetooth a
    * `  Device Name` — device is disconnected (click to connect).
 3. **Refresh List** — rescans Bluetooth devices.
 4. **Bluetooth Settings...** — opens standard Windows Bluetooth settings.
-5. **Balloon Notifications** — toggles notifications on/off (persisted in `config.json` next to the executable).
-6. **Start with Windows** — toggles application startup on boot.
-7. **Exit** — quits the program and removes the tray icon.
+5. **Start with Windows** — toggles application startup on boot.
+6. **Custom Window** — switches the tray click UI from the native popup menu to a compact dark always-on-top window (persisted as `"menu_mode": "custom"` in `config.json`). The window itself has a checkbox to switch back to the native menu at any time.
+7. **Check for Updates / Auto-check** — compares the app version with the latest GitHub release; when an update exists the menu shows a clickable "Update available vX.Y.Z..." line that opens the releases page. Auto-checking (on startup and every 24 hours) can be disabled from the menu or the window checkbox (`"update_check"` in `config.json`).
+8. **Language** — switches the UI between Russian and English (persisted as `"language"` in `config.json`; the system language is used by default).
+9. **About** — short description, developers and a GitHub repository link.
+10. **Exit** — quits the program and removes the tray icon.
+
+### Custom window
+
+When `menu_mode` is set to `custom`, clicking the tray icon opens a small dark window instead of the native menu. It provides:
+* a device list with connect/disconnect pills and live connection status;
+* toggles for start with Windows, the interface mode and update checking;
+* a "Language" row switching between Русский / English;
+* buttons for Bluetooth settings and exit;
+* a version/update line at the bottom;
+* a **"×"** button in the header (hides the window back to the tray; `Esc` does the same) and an **"i"** button for About.
 
 ---
 
@@ -87,6 +99,8 @@ build.bat
 The `build.bat` script automatically compiles both binaries:
 * `ToothTray-go.exe` — for Windows x64 (amd64)
 * `ToothTray-go-arm64.exe` — for Windows ARM64 (Snapdragon X Elite, Surface Pro ARM, etc.)
+
+A version can be passed as an argument: `build.bat v1.0.2` (local builds default to `dev`; the release GitHub Action injects the tag automatically).
 
 ### Build manually:
 
