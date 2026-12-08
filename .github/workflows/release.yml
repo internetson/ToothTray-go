@@ -46,13 +46,13 @@ jobs:
         run: |
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go build -ldflags="-H windowsgui -s -w" -o ToothTray-go.exe .
+          go build -ldflags="-H windowsgui -s -w -X main.version=${{ github.event.inputs.tag_name || github.ref_name }}" -o ToothTray-go.exe .
 
       - name: Build Windows ARM64
         run: |
           $env:GOOS = "windows"
           $env:GOARCH = "arm64"
-          go build -ldflags="-H windowsgui -s -w" -o ToothTray-go-arm64.exe .
+          go build -ldflags="-H windowsgui -s -w -X main.version=${{ github.event.inputs.tag_name || github.ref_name }}" -o ToothTray-go-arm64.exe .
 
       - name: Generate Checksums
         run: |

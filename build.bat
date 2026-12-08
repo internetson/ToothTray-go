@@ -1,7 +1,11 @@
 @echo off
 setlocal
+set VERSION=%~1
+if "%VERSION%"=="" set VERSION=dev
+
 echo ========================================================
 echo Building ToothTray-go for Windows (GUI subsystem)
+echo Version: %VERSION%
 echo ========================================================
 
 where rsrc >nul 2>&1
@@ -15,7 +19,7 @@ echo.
 echo [1/2] Compiling Windows x64 (amd64)...
 set GOOS=windows
 set GOARCH=amd64
-go build -ldflags="-H windowsgui -s -w" -o ToothTray-go.exe .
+go build -ldflags="-H windowsgui -s -w -X main.version=%VERSION%" -o ToothTray-go.exe .
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Failed to build x64 binary!
     exit /b 1
@@ -25,7 +29,7 @@ echo.
 echo [2/2] Compiling Windows ARM64...
 set GOOS=windows
 set GOARCH=arm64
-go build -ldflags="-H windowsgui -s -w" -o ToothTray-go-arm64.exe .
+go build -ldflags="-H windowsgui -s -w -X main.version=%VERSION%" -o ToothTray-go-arm64.exe .
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Failed to build ARM64 binary!
     exit /b 1
