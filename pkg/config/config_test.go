@@ -117,11 +117,69 @@ func TestConfigLanguage(t *testing.T) {
 		t.Fatalf("expected reloaded language to be en, got %q", got)
 	}
 
+	if err := cfg.SetLanguage("zh-Hant"); err != nil {
+		t.Fatalf("SetLanguage failed: %v", err)
+	}
+	if got := LoadFromFile(configPath).GetLanguage(); got != "zh-Hant" {
+		t.Fatalf("expected reloaded language to be zh-Hant, got %q", got)
+	}
+
 	// Unsupported values reset to the system default.
 	if err := cfg.SetLanguage("de"); err != nil {
 		t.Fatalf("SetLanguage failed: %v", err)
 	}
 	if got := cfg.GetLanguage(); got != "" {
 		t.Fatalf("expected unsupported language to reset, got %q", got)
+	}
+}
+
+func TestConfigDeviceOptions(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "config.json")
+
+	cfg := LoadFromFile(configPath)
+	addr := "AA:BB:CC:DD:EE:FF"
+	if opts := cfg.GetDeviceOptions(addr); opts != (DeviceOptions{}) {
+		t.Fatalf("expected zero options, got %+v", opts)
+	}
+
+	if err := cfg.UpdateDeviceOptions(addr, func(o *DeviceOptions) {
+		o.Pinned = true
+		o.AutoConnect = true
+	}); err != nil {
+		t.Fatalf("UpdateDeviceOptions failed: %v", err)
+	}
+
+	opts := LoadFromFile(configPath).GetDeviceOptions(addr)
+	if !opts.Pinned || !opts.AutoConnect || opts.Hidden {
+		t.Fatalf("unexpected reloaded options: %+v", opts)
+	}
+}
+
+func TestConfigAutoSettings(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "config.json")
+
+	cfg := LoadFromFile(configPath)
+	if got := cfg.GetAutoConnectMode(); got != AutoConnectOnEvent {
+		t.Fatalf("expected on_event by default, got %q", got)
+	}
+	if cfg.IsAutoHideEnabled() {
+		t.Fatalf("expected auto-hide to be disabled by default")
+	}
+
+	if err := cfg.SetAutoConnectMode(AutoConnectWatchdog); err != nil {
+		t.Fatalf("SetAutoConnectMode failed: %v", err)
+	}
+	if err := cfg.SetAutoHideEnabled(true); err != nil {
+		t.Fatalf("SetAutoHideEnabled failed: %v", err)
+	}
+
+	reloaded := LoadFromFile(configPath)
+	if got := reloaded.GetAutoConnectMode(); got != AutoConnectWatchdog {
+		t.Fatalf("expected watchdog after reload, got %q", got)
+	}
+	if !reloaded.IsAutoHideEnabled() {
+		t.Fatalf("expected auto-hide enabled after reload")
 	}
 }
