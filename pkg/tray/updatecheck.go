@@ -57,8 +57,11 @@ func (a *App) checkForUpdatesAsync() {
 	a.update.status = updateChecking
 	a.updateMu.Unlock()
 
-	if a.customWindow != nil {
-		a.customWindow.invalidate()
+	if a.mainWindow != nil {
+		a.mainWindow.invalidate()
+	}
+	if a.settingsWindow != nil {
+		a.settingsWindow.invalidate()
 	}
 
 	go func() {

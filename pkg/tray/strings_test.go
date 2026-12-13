@@ -7,7 +7,7 @@ import (
 
 // TestTranslationsComplete ensures every UI string exists in every language.
 func TestTranslationsComplete(t *testing.T) {
-	for _, lang := range []language{langRU, langEN} {
+	for _, lang := range supportedLanguages {
 		s, ok := translations[lang]
 		if !ok {
 			t.Fatalf("no translations for language %q", lang)
