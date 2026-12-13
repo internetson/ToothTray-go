@@ -1,4 +1,4 @@
-# ToothTray-go
+# ToothTray GO
 
 [English](README_en.md) | [Русский](README.md)
 
@@ -11,9 +11,9 @@
 
 Repository: **[https://github.com/internetson/ToothTray-go](https://github.com/internetson/ToothTray-go)**
 
-**ToothTray-go** is a modern, fast, and enhanced reimplementation of ToothTray written in **Go**.
+**ToothTray GO** is a modern, fast, and enhanced reimplementation of ToothTray written in **Go**.
 
-ToothTray-go resides quietly in the Windows notification area (System Tray) and enables instant one-click connection and disconnection of paired Bluetooth devices without opening Windows Settings or action center panels.
+ToothTray GO resides quietly in the Windows notification area (System Tray) and enables instant one-click connection and disconnection of paired Bluetooth devices without opening Windows Settings or action center panels.
 
 ---
 
@@ -21,13 +21,13 @@ ToothTray-go resides quietly in the Windows notification area (System Tray) and 
 
 This project is a complete Go rewrite and evolution of the original **[ToothTray](https://github.com/m2jean/ToothTray)** project created by **[Jing Xia (m2jean)](https://github.com/m2jean)** and released under the **BSD 2-Clause License**.
 
-The core discovery of directly commanding Bluetooth drivers through the Windows Core Audio Device Topology API (`IKsControl`, `KSPROPSETID_BtAudio`) belongs to the original author. This **ToothTray-go** implementation builds upon that foundation, overcomes the limitations of the C++ original, and introduces numerous user-experience enhancements.
+The core discovery of directly commanding Bluetooth drivers through the Windows Core Audio Device Topology API (`IKsControl`, `KSPROPSETID_BtAudio`) belongs to the original author. This **ToothTray GO** implementation builds upon that foundation, overcomes the limitations of the C++ original, and introduces numerous user-experience enhancements.
 
 ---
 
-## 🚀 Advantages of ToothTray-go Over Original ToothTray (C++)
+## 🚀 Advantages of ToothTray GO Over Original ToothTray (C++)
 
-| Feature / Aspect | Original (m2jean/ToothTray, C++) | ToothTray-go |
+| Feature / Aspect | Original (m2jean/ToothTray, C++) | ToothTray GO |
 | :--- | :--- | :--- |
 | **Dependencies & Runtime** | Requires Visual Studio, C++/WinRT, NuGet package `wil`, and VC++ redistributables (`msvcp*.dll`) | **Pure Go (Zero CGO)**. No external DLLs, C++ runtimes, or build-time compilers needed. Compiles into a single self-contained `.exe` (~2.3 MB). |
 | **UI Responsiveness** | Synchronous `KsProperty` calls on the window thread — slow driver responses froze the tray menu | **Fully asynchronous**. Connection and disconnection execute in background goroutines; the popup menu closes instantly. |
@@ -47,7 +47,7 @@ Windows typically provides two ways to connect Bluetooth audio devices: the "Con
 
 Windows does not provide a standard public high-level API to connect Bluetooth audio devices programmatically.
 
-**ToothTray-go** uses a low-level kernel streaming mechanism:
+**ToothTray GO** uses a low-level kernel streaming mechanism:
 1. Enumerates audio render endpoints using **Windows Core Audio API** (`IMMDeviceEnumerator`).
 2. Navigates the audio graph using the **Device Topology API** (`IDeviceTopology`, `IConnector`, `IPart`) to find the Kernel Streaming (KS) filter connected to the endpoint (matched by `{2}.\\?\bth` — `bthenum` / `bthhfenum`).
 3. Sends a property request to the filter's `IKsControl` interface using the `KSPROPSETID_BtAudio` GUID (`{7FA06C40-B8F6-4C7E-8556-E8C33A12E54D}`):
@@ -63,24 +63,36 @@ Windows does not provide a standard public high-level API to connect Bluetooth a
 2. **Click the tray icon** (right-click or left-click):
    * `✓ Device Name` — device is currently connected (click to disconnect).
    * `  Device Name` — device is disconnected (click to connect).
-3. **Refresh List** — rescans Bluetooth devices.
-4. **Bluetooth Settings...** — opens standard Windows Bluetooth settings.
-5. **Start with Windows** — toggles application startup on boot.
-6. **Custom Window** — switches the tray click UI from the native popup menu to a compact dark always-on-top window (persisted as `"menu_mode": "custom"` in `config.json`). The window itself has a checkbox to switch back to the native menu at any time.
-7. **Check for Updates / Auto-check** — compares the app version with the latest GitHub release; when an update exists the menu shows a clickable "Update available vX.Y.Z..." line that opens the releases page. Auto-checking (on startup and every 24 hours) can be disabled from the menu or the window checkbox (`"update_check"` in `config.json`).
-8. **Language** — switches the UI between Russian and English (persisted as `"language"` in `config.json`; the system language is used by default).
-9. **About** — short description, developers and a GitHub repository link.
-10. **Exit** — quits the program and removes the tray icon.
+3. The native menu also offers: **Refresh List**, **Bluetooth Settings...**, **Start with Windows**, **Custom Window**, **Check for Updates / Auto-check**, **Settings...** and **Exit**.
+4. With **"Custom Window"** enabled, clicking the icon opens the ToothTray GO main window instead of the menu.
 
-### Custom window
+### Main window
 
-When `menu_mode` is set to `custom`, clicking the tray icon opens a small dark window instead of the native menu. It provides:
-* a device list with connect/disconnect pills and live connection status;
-* toggles for start with Windows, the interface mode and update checking;
-* a "Language" row switching between Русский / English;
-* buttons for Bluetooth settings and exit;
-* a version/update line at the bottom;
-* a **"×"** button in the header (hides the window back to the tray; `Esc` does the same) and an **"i"** button for About.
+* Bluetooth device list: click a row to connect or disconnect, use the wheel to scroll. Pinned devices always stay on top.
+* **Refresh** and **Add** buttons in the list header: rescan devices or search for new Bluetooth devices (clicking a found device starts the Windows pairing flow).
+* **Right-click a device** for its action menu:
+  * pin/unpin;
+  * auto-connect;
+  * connect/disconnect;
+  * reset connection (reinstalls the device services and nodes — helps with stuck gamepads and headsets; details go to `toothtray.log`);
+  * hide from list;
+  * remove pairing.
+* The **Settings** button opens a separate settings window (a green dot means an update is available).
+* **"×"** in the header hides the window back to the tray (same as `Esc`).
+
+### Settings window
+
+A separate window with every option:
+* start with Windows;
+* interface mode (native menu or custom window);
+* update checking and auto-check;
+* hide the main window after a successful manual connection;
+* show hidden devices;
+* auto-connect mode: "On event" (up to 3 attempts on startup/device arrival) or "Watchdog" (reconnect every 30 seconds);
+* UI language: Русский / English / Татарча / 繁體中文 (click the row to cycle);
+* an "About" section (version, description, developers, GitHub link) and the update check button.
+
+Settings are stored in `config.json` next to the executable (per-device options live in the `devices` section).
 
 ---
 
